@@ -1,0 +1,40 @@
+# Baut KieseMusic Drummaster automatisch für Windows (VST3).
+# Ergebnis: unter "Actions" -> letzter Lauf -> "Artifacts" als ZIP herunterladen.
+name: Build Plugin
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: DSP-Test (Summen-Kette, Null-Test)
+        shell: bash
+        run: |
+          g++ --version || true
+          if command -v g++ >/dev/null; then
+            g++ -O2 -std=c++17 tests/dsp_test.cpp -o dsp_test && ./dsp_test
+          fi
+
+      - name: Configure
+        shell: bash
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DKM_COPY_AFTER_BUILD=OFF
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p out
+          cp -r "build/KMDrummaster_artefacts/Release/VST3/KieseMusic Drummaster.vst3" out/
+          ls -R out | head -30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KieseMusic-Drummaster-Windows
+          path: out
