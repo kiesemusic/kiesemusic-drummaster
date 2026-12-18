@@ -20,19 +20,19 @@ static const Image& kmLogo()
     return img;
 }
 
+static String u8 (const char* s) { return String::fromUTF8 (s); }
+
 //==============================================================================
-// Layout (Koordinaten im 1000 x 700-Raster, das Fenster wird stufenlos skaliert)
 namespace lay
 {
-    const Rectangle<float> stemCard  { 16, 76, 968, 160 };
-    const Rectangle<float> sumCard   { 16, 248, 968, 418 };
-    const Rectangle<float> secTone   { 30, 282, 236, 176 };
-    const Rectangle<float> secLow    { 30, 468, 236, 184 };
-    const Rectangle<float> secPunch  { 278, 282, 318, 370 };
-    const Rectangle<float> secGlue   { 608, 282, 176, 266 };
-    const Rectangle<float> secLimit  { 608, 558, 176, 94 };
-    const Rectangle<float> secPar    { 796, 282, 174, 166 };
-    const Rectangle<float> secSmash  { 796, 458, 174, 194 };
+    const Rectangle<float> stemCard   { 16, 74, 1068, 222 };
+    const Rectangle<float> engCard    { 16, 306, 1068, 300 };
+    const Rectangle<float> bottomCard { 16, 616, 1068, 156 };
+    const Rectangle<float> secTone    { 30, 650, 262, 112 };
+    const Rectangle<float> secLow     { 302, 650, 262, 112 };
+    const Rectangle<float> secPeak    { 574, 650, 262, 112 };
+    const Rectangle<float> secMeter   { 846, 650, 224, 112 };
+    const Rectangle<float> secModern  { 796, 108, 274, 178 };
 }
 
 static void drawSection (Graphics& g, Rectangle<float> r, const String& title)
@@ -40,147 +40,221 @@ static void drawSection (Graphics& g, Rectangle<float> r, const String& title)
     const auto& t = th();
     g.setColour (t.well); g.fillRoundedRectangle (r, 14.0f);
     g.setColour (t.wellBorder); g.drawRoundedRectangle (r.reduced (0.5f), 14.0f, 1.0f);
-    g.setColour (t.text); g.setFont (font (11.0f));
-    g.drawText (title, r.getX() + 14, r.getY() + 9, r.getWidth() - 28, 16, Justification::centredLeft);
+    if (title.isNotEmpty())
+    {
+        g.setColour (t.text); g.setFont (font (11.0f));
+        g.drawText (title, r.getX() + 14, r.getY() + 8, r.getWidth() - 28, 16, Justification::centredLeft);
+    }
 }
 
-static void drawHeader (Graphics& g, const Image& logo, int width, int height)
+static void drawHeader (Graphics& g, const Image& logo, int width, int height, int latencyMs)
 {
     const auto& t = th();
     if (logo.isValid()) g.drawImage (logo, Rectangle<float> (18, 8, 104, 52), RectanglePlacement::xLeft | RectanglePlacement::yMid);
     GlyphArrangement ga; ga.addLineOfText (font (24.0f), "DRUMMASTER", 0, 0);
     Path title; ga.createPath (title);
     auto tb = title.getBounds();
-    title.applyTransform (AffineTransform::translation (136 - tb.getX(), 30 - tb.getCentreY()));
+    title.applyTransform (AffineTransform::translation (136 - tb.getX(), 28 - tb.getCentreY()));
     tb = title.getBounds();
     g.setGradientFill (ColourGradient (col::gold, tb.getX(), 0, col::red, tb.getRight(), 0, false));
     g.fillPath (title);
     g.setColour (t.dim); g.setFont (font (9.0f));
-    g.drawText (String::fromUTF8 ("\xe2\x98\x86 DRUM BUS \xe2\x98\x86"), Rectangle<float> (tb.getX(), tb.getBottom() + 4, tb.getWidth(), 11), Justification::centred);
+    g.drawText ("ADAPTIVE DRUM ENGINE", Rectangle<float> (tb.getX(), tb.getBottom() + 4, tb.getWidth(), 11), Justification::centred);
     g.setColour (t.dim.withAlpha (0.8f)); g.setFont (font (9.5f, false));
-    g.drawText ("kiesemusic.de", Rectangle<int> (18, height - 30, width - 36, 26), Justification::centredRight);
-    g.drawText ("KieseMusic Drummaster v0.1 (Phase 1)", Rectangle<int> (18, height - 30, width - 36, 26), Justification::centredLeft);
+    g.drawText ("kiesemusic.de", Rectangle<int> (18, height - 26, width - 36, 24), Justification::centredRight);
+    (void) latencyMs;
 }
 
 //==============================================================================
-void DMMeters::setValues (float glue, float smash, float lim, float ag, float inPk, float outPk)
+DMStemStrip::DMStemStrip (KMDrummasterProcessor& p, int s)
+    : stem (s), level (p.apvts, dmid::stemLevel (s), dm::stemName (s))
 {
-    g = jmax (glue, g * 0.85f); s = jmax (smash, s * 0.85f); l = jmax (lim, l * 0.85f); a = ag;
-    in  = jmax (Decibels::gainToDecibels (inPk, -60.0f), in - 1.5f);
-    out = jmax (Decibels::gainToDecibels (outPk, -60.0f), out - 1.5f);
+    addAndMakeVisible (level);
+    for (auto* b : { &solo, &mute })
+    {
+        b->setClickingTogglesState (true);
+        b->setColour (TextButton::buttonOnColourId, b == &solo ? col::gold : col::red);
+        addAndMakeVisible (*b);
+    }
+    soloAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, dmid::stemSolo (s), solo);
+    muteAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, dmid::stemMute (s), mute);
+    solo.setTooltip (u8 ("Solo: nur diesen Stem hören"));
+    mute.setTooltip (u8 ("Mute: diesen Stem stummschalten"));
+    level.setTooltip (u8 ("Lautstärke dieses Stems in der Summe (ganz unten = aus)"));
+}
+
+void DMStemStrip::paint (Graphics& g)
+{
+    const auto& t = th();
+    auto r = getLocalBounds().toFloat().reduced (4, 0);
+    g.setColour (t.well); g.fillRoundedRectangle (r, 12.0f);
+    g.setColour (t.wellBorder); g.drawRoundedRectangle (r.reduced (0.5f), 12.0f, 1.0f);
+    auto ledR = Rectangle<float> (r.getX() + 10, r.getY() + 10, 10, 10);
+    g.setColour (t.dim.withAlpha (0.35f)); g.fillEllipse (ledR);
+    if (led > 0.01f)
+    {
+        g.setColour (col::orange.withAlpha (led)); g.fillEllipse (ledR);
+        g.setColour (col::gold.withAlpha (led * 0.35f)); g.fillEllipse (ledR.expanded (4));
+    }
+}
+
+void DMStemStrip::resized()
+{
+    auto r = getLocalBounds().reduced (8, 6);
+    auto btns = r.removeFromBottom (22);
+    solo.setBounds (btns.removeFromLeft (btns.getWidth() / 2 - 2));
+    btns.removeFromLeft (4);
+    mute.setBounds (btns);
+    r.removeFromBottom (4);
+    r.removeFromTop (8);
+    level.setBounds (r);
+}
+
+//==============================================================================
+void DMEngineScreen::setValues (float g, float d, int c)
+{
+    gr = jmax (g, gr * 0.8f); dens = jmax (d, dens * 0.8f); ch = c;
+    grPeak = jmax (g, grPeak - 0.08f);
+    hist[(size_t) histPos] = g; histPos = (histPos + 1) % (int) hist.size();
     repaint();
 }
 
-static String grText (float v) { return v < 0.05f ? String ("0.0 dB") : "-" + String (v, 1) + " dB"; }
-
-void DMMeters::paint (Graphics& gr)
+void DMEngineScreen::paint (Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
-    drawScreen (gr, r, 10.0f);
-    auto inner = r.reduced (12, 8);
-    const float rowH = inner.getHeight() / 3.0f;
+    drawScreen (g, r, 12.0f);
+    auto in = r.reduced (14, 10);
+    screenText (g, in.removeFromTop (16), "GAIN REDUCTION", Justification::centredLeft, 9.5f, col::sText);
+    g.setColour (col::sText); g.setFont (font (30.0f));
+    g.drawText ((gr < 0.05f ? String ("0.0") : "-" + String (gr, 1)) + " dB", in.removeFromTop (40), Justification::centredLeft);
 
-    auto bar = [&] (Rectangle<float> row, const String& name, float value, float maxV, const String& text)
+    auto graph = in.removeFromTop (92);
+    g.setColour (col::sDim.withAlpha (0.25f));
+    for (int k = 1; k < 4; ++k) g.drawHorizontalLine ((int) (graph.getY() + graph.getHeight() * k / 4.0f), graph.getX(), graph.getRight());
+    Path p;
+    const int n = (int) hist.size();
+    for (int i = 0; i < n; ++i)
     {
-        screenText (gr, row.removeFromLeft (52), name, Justification::centredLeft, 9.5f, col::sText);
-        screenText (gr, row.removeFromRight (58), text, Justification::centredRight, 9.5f, col::sText);
-        drawBar (gr, row.reduced (4, row.getHeight() * 0.5f - 3.0f), value / maxV);
-    };
-    auto left = inner.withWidth (inner.getWidth() * 0.5f - 6.0f);
-    auto right = inner.withLeft (left.getRight() + 12.0f);
+        const float v = jlimit (0.0f, 1.0f, hist[(size_t) ((histPos + i) % n)] / 15.0f);
+        const float x = graph.getX() + graph.getWidth() * i / (float) (n - 1), y = graph.getY() + graph.getHeight() * v;
+        if (i == 0) p.startNewSubPath (x, graph.getY());
+        p.lineTo (x, y);
+    }
+    p.lineTo (graph.getRight(), graph.getY()); p.closeSubPath();
+    g.setColour (col::orange.withAlpha (0.35f)); g.fillPath (p);
+    g.setColour (col::orange); g.strokePath (p, PathStrokeType (1.4f));
+    screenText (g, graph.removeFromBottom (12).removeFromRight (40), "-15 dB", Justification::centredRight, 8.5f, col::sDim);
 
-    bar (left.withHeight (rowH),                       "GLUE",  g, 24.0f, grText (g));
-    bar (left.withHeight (rowH).translated (0, rowH),  "SMASH", s, 40.0f, grText (s));
-    bar (left.withHeight (rowH).translated (0, rowH * 2), "LIMIT", l, 12.0f, grText (l));
-    bar (right.withHeight (rowH),                      "IN",    in + 60.0f, 60.0f, String (in, 1) + " dB");
-    bar (right.withHeight (rowH).translated (0, rowH), "OUT",   out + 60.0f, 60.0f, String (out, 1) + " dB");
-    screenText (gr, right.withHeight (rowH).translated (0, rowH * 2), "AUTO-GAIN  " + String (a >= 0 ? "+" : "") + String (a, 1) + " dB",
-                Justification::centredLeft, 9.5f, col::sText);
+    in.removeFromTop (8);
+    auto row = in.removeFromTop (16);
+    screenText (g, row.removeFromLeft (70), "DENSITY", Justification::centredLeft, 9.5f, col::sText);
+    drawBar (g, row.reduced (2, 5), dens / 6.0f);
+    in.removeFromTop (4);
+    screenText (g, in.removeFromTop (16), "CHARACTER  " + String (dm::characterName (ch)), Justification::centredLeft, 9.5f, col::sText);
 }
 
 //==============================================================================
-void DMStemRow::paint (Graphics& g)
+void DMMeters::setValues (float inPk, float outPk, float peakGr, float a)
 {
-    const auto& t = th();
-    static const char* names[] = { "KICK", "SNARE", "TOMS", "HIHAT", "OVERHEADS", "ROOM" };
-    const float w = getWidth() / 6.0f;
-    for (int i = 0; i < 6; ++i)
+    in  = jmax (Decibels::gainToDecibels (inPk, -60.0f), in - 1.5f);
+    out = jmax (Decibels::gainToDecibels (outPk, -60.0f), out - 1.5f);
+    pg = jmax (peakGr, pg * 0.85f); ag = a;
+    repaint();
+}
+
+void DMMeters::paint (Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    drawScreen (g, r, 10.0f);
+    auto inner = r.reduced (12, 8);
+    const float rowH = inner.getHeight() / 4.0f;
+    auto bar = [&] (int row, const String& name, float v, float maxV, const String& txt)
     {
-        auto r = Rectangle<float> (i * w, 0, w, (float) getHeight()).reduced (6, 2);
-        g.setColour (t.well); g.fillRoundedRectangle (r, 12.0f);
-        g.setColour (t.wellBorder); g.drawRoundedRectangle (r.reduced (0.5f), 12.0f, 1.0f);
-        g.setColour (t.dim.withAlpha (0.5f)); g.fillEllipse (r.getX() + 14, r.getY() + 14, 9, 9);   // Hit-LED (aus)
-        g.setColour (t.text.withAlpha (0.55f)); g.setFont (font (11.0f));
-        g.drawText (names[i], r.withTrimmedTop (8).withHeight (20), Justification::centred);
-        g.setColour (t.track);
-        g.fillRoundedRectangle (r.getCentreX() - 2.0f, r.getY() + 40, 4.0f, r.getHeight() - 56, 2.0f);
-    }
-    // Hinweis über der Reihe
-    auto label = getLocalBounds().toFloat().withSizeKeepingCentre (360, 30);
-    g.setColour (darkFlag() ? Colour (0xee11131a) : Colour (0xeef7f8fb)); g.fillRoundedRectangle (label, 15.0f);
-    g.setColour (col::orange); g.drawRoundedRectangle (label, 15.0f, 1.0f);
-    g.setColour (t.text); g.setFont (font (11.0f));
-    g.drawText (String::fromUTF8 ("STEM-ERKENNUNG FOLGT IN PHASE 2"), label, Justification::centred);
+        auto rr = inner.withHeight (rowH).translated (0, rowH * row);
+        screenText (g, rr.removeFromLeft (44), name, Justification::centredLeft, 9.0f, col::sText);
+        screenText (g, rr.removeFromRight (56), txt, Justification::centredRight, 9.0f, col::sText);
+        drawBar (g, rr.reduced (4, rr.getHeight() * 0.5f - 3.0f), v / maxV);
+    };
+    bar (0, "IN", in + 60, 60, String (in, 1) + " dB");
+    bar (1, "OUT", out + 60, 60, String (out, 1) + " dB");
+    bar (2, "PEAK", pg, 6, pg < 0.05f ? String ("0.0 dB") : "-" + String (pg, 1) + " dB");
+    screenText (g, inner.withHeight (rowH).translated (0, rowH * 3), "AUTO-GAIN  " + String (ag >= 0 ? "+" : "") + String (ag, 1) + " dB",
+                Justification::centredLeft, 9.0f, col::sText);
 }
 
 //==============================================================================
 DMContent::DMContent (KMDrummasterProcessor& p)
     : proc (p),
       autoGain (p.apvts, dmid::autoGain, "AUTO-GAIN"),
+      modern (p.apvts, dmid::modern, "MODERN", 13.0f),
+      compress (p.apvts, dmid::compress, "COMPRESS", 12.0f), punch (p.apvts, dmid::punch, "PUNCH", 12.0f),
+      glue (p.apvts, dmid::glue, "GLUE", 12.0f), density (p.apvts, dmid::density, "DENSITY", 12.0f),
+      attack (p.apvts, dmid::attack, "ATTACK"), release (p.apvts, dmid::release, "RELEASE"),
+      drive (p.apvts, dmid::drive, "DRIVE"), mix (p.apvts, dmid::mix, "MIX"),
+      character (p.apvts, dmid::character, { "CLEAN", "VCA", "FET", "TUBE", "TAPE", "CRUSH" }),
+      tProtect (p.apvts, dmid::tProtect, "TRANSIENT PROTECT"), cProtect (p.apvts, dmid::cProtect, "CYMBAL PROTECT"),
+      antiPump (p.apvts, dmid::antiPump, "ANTI-PUMPING"), adaptSC (p.apvts, dmid::adaptSC, "ADAPTIVE SC"),
+      stereoLock (p.apvts, dmid::stereoLock, "STEREO LOCK"),
       tone (p.apvts, dmid::tone, "TONE"), sub (p.apvts, dmid::sub, "SUB"), tight (p.apvts, dmid::tight, "TIGHT"),
-      punch (p.apvts, dmid::punch, "PUNCH", 14.0f), glue (p.apvts, dmid::glue, "AMOUNT"),
-      parDrive (p.apvts, dmid::parDrive, "DRIVE"), parMix (p.apvts, dmid::parMix, "MIX"), smash (p.apvts, dmid::smash, "SMASH", 12.0f),
       lowShelf (p.apvts, dmid::lowShelf, "LOW 90 Hz"), highShelf (p.apvts, dmid::highShelf, "HIGH 10 kHz"), lowFreq (p.apvts, dmid::lowFreq, "FREQ"),
-      glueAtt (p.apvts, dmid::glueAtt, "ATTACK"), glueRel (p.apvts, dmid::glueRel, "RELEASE"), glueScHp (p.apvts, dmid::glueScHp, "SC HIGHPASS"),
-      ceiling (p.apvts, dmid::ceiling, "CEILING"), output (p.apvts, dmid::output, "OUTPUT"),
-      glueRatio (p.apvts, dmid::glueRatio, { "2:1", "4:1", "10:1" }),
-      limiterOn (p.apvts, dmid::limiter, "ON")
+      clip (p.apvts, dmid::clip, "SOFT CLIP"), ceiling (p.apvts, dmid::ceiling, "CEILING"), output (p.apvts, dmid::output, "OUTPUT"),
+      limiterOn (p.apvts, dmid::limiter, "LIMITER")
 {
     logo = kmLogo();
 
     for (auto& pr : dm::factoryPresets()) presetBox.addItem (pr.name, presetBox.getNumItems() + 1);
     presetBox.setSelectedId (proc.currentPreset + 1, dontSendNotification);
-    presetBox.setTooltip (String::fromUTF8 ("Werks-Presets: Neutral (alles aus), Rock, Metal, Pop"));
+    presetBox.setTooltip (u8 ("Werks-Presets"));
     presetBox.onChange = [this] { proc.applyPreset (presetBox.getSelectedId() - 1); };
     addAndMakeVisible (presetBox);
-
-    btnA.setClickingTogglesState (false); btnB.setClickingTogglesState (false);
     btnA.onClick = [this] { proc.switchSlot (0); refreshTopBar(); };
     btnB.onClick = [this] { proc.switchSlot (1); refreshTopBar(); };
     btnCopy.onClick = [this] { proc.copyToOtherSlot(); };
-    btnA.setTooltip (String::fromUTF8 ("Einstellung A")); btnB.setTooltip (String::fromUTF8 ("Einstellung B"));
-    btnCopy.setTooltip (String::fromUTF8 ("Aktuelle Einstellung in den anderen Slot kopieren"));
+    btnCopy.setTooltip (u8 ("Aktuelle Einstellung in den anderen Slot kopieren"));
     for (auto* b : { &btnA, &btnB, &btnCopy }) addAndMakeVisible (*b);
-    autoGain.setTooltip (String::fromUTF8 ("Hält die Lautheit gleich, egal wie stark du bearbeitest – so hörst du, ob es wirklich besser klingt und nicht nur lauter"));
+    autoGain.setTooltip (u8 ("Hält die Lautheit gleich, egal wie stark du bearbeitest"));
     addAndMakeVisible (autoGain);
     refreshTopBar();
 
-    addAndMakeVisible (stems);
+    for (int s = 0; s < dm::kNumStems; ++s) { strips.push_back (std::make_unique<DMStemStrip> (p, s)); addAndMakeVisible (*strips.back()); }
+    learnBtn.setTooltip (u8 ("Hört 12 Sekunden zu und lernt die echten Kick-, Snare- und HiHat-Spektren dieses Songs. Song dabei abspielen!"));
+    learnBtn.onClick = [this] { proc.requestLearn(); };
+    learnReset.setTooltip (u8 ("Gelerntes vergessen und mit den Standard-Spektren arbeiten"));
+    learnReset.onClick = [this] { proc.requestLearnReset(); };
+    modeFast.setToggleState (true, dontSendNotification);
+    modeFast.setColour (TextButton::buttonOnColourId, col::orange);
+    modeFast.setTooltip (u8 ("FAST: Trennung per DSP in Echtzeit"));
+    modeHq.setEnabled (false);
+    modeHq.setTooltip (u8 ("HQ: KI-Trennung – folgt in einer späteren Version"));
+    for (auto* b : { &learnBtn, &learnReset, &modeFast, &modeHq }) addAndMakeVisible (*b);
+    modern.setTooltip (u8 ("Mischt die KieseMusic-Samples auf Kick und Snare – je weiter rechts, desto mehr Sample und weniger Original. "
+                           "Anschlagsstärke wird erkannt, Phase wird ausgerichtet, die Summe bleibt gleich laut."));
+    addAndMakeVisible (modern);
 
-    punch.slider.getProperties().set ("extreme", false);
-    smash.slider.getProperties().set ("extreme", true);
+    compress.setTooltip (u8 ("Intensität der Hauptkompression (Schwelle läuft automatisch mit dem Song mit)"));
+    punch.setTooltip (u8 ("Wie stark Anschläge vor der Kompression geschützt werden – der Körper wird verdichtet, der Attack bleibt stehen"));
+    glue.setTooltip (u8 ("Zusammenhalt: mehr = ruhigeres, langsameres Regelverhalten, das Set klebt zusammen"));
+    density.setTooltip (u8 ("Verdichtet die durchschnittliche Energie (langsame zweite Stufe)"));
+    attack.setTooltip (u8 ("Ganz links = AUTO (passt sich an Einzelschlag, Groove und Dichte an)"));
+    release.setTooltip (u8 ("Ganz links = AUTO (Fast/Medium/Slow, je nach Groove)"));
+    drive.setTooltip (u8 ("Stärke der Sättigung des gewählten Characters (wächst leicht mit der Kompression)"));
+    mix.setTooltip (u8 ("Parallelkompression: trocken <-> bearbeitet (phasenrichtig)"));
+    character.setTooltip (u8 ("Klangcharakter: Clean, VCA (straff), FET (aggressiv), Tube (rund), Tape (weich), Crush (dreckiger Room)"));
+    tProtect.setTooltip (u8 ("Schützt Anschläge vor der Kompression (Stärke über PUNCH)"));
+    cProtect.setTooltip (u8 ("HiHat und Becken bekommen dank Stem-Trennung nur einen Teil der Kompression – kein Becken-Pumpen"));
+    antiPump.setTooltip (u8 ("Verhindert schnelles Auf- und Abschwellen, solange Becken durchklingen"));
+    adaptSC.setTooltip (u8 ("Sub-lastige Kicks und Dauer-Becken lösen nicht überproportional aus"));
+    stereoLock.setTooltip (u8 ("Beide Kanäle gleich regeln – das Stereobild bleibt stabil"));
+    for (Component* c : std::initializer_list<Component*> { &screen, &compress, &punch, &glue, &density, &attack, &release, &drive, &mix,
+                                                            &character, &tProtect, &cProtect, &antiPump, &adaptSC, &stereoLock })
+        addAndMakeVisible (*c);
 
-    tone.setTooltip (String::fromUTF8 ("Klangfarbe der ganzen Summe: links dunkler, rechts heller"));
-    lowShelf.setTooltip (String::fromUTF8 ("Bass-Kuhschwanz bei 90 Hz"));
-    highShelf.setTooltip (String::fromUTF8 ("Höhen-Kuhschwanz bei 10 kHz (Luft)"));
-    sub.setTooltip (String::fromUTF8 ("Erzeugt einen Unterton eine Oktave tiefer – mehr Fundament für Kick und Toms"));
-    tight.setTooltip (String::fromUTF8 ("Strafft den Bassbereich: nimmt Dröhnen und langes Ausklingen raus"));
-    lowFreq.setTooltip (String::fromUTF8 ("Arbeitsfrequenz für SUB und TIGHT"));
-    punch.setTooltip (String::fromUTF8 ("Ein Regler für alles: Anschlag, Glue, Parallel-Kompression und ab ca. 70 % auch SMASH. 0 % = neutral"));
-    glue.setTooltip (String::fromUTF8 ("Bus-Kompressor, der das Set zusammenklebt"));
-    glueAtt.setTooltip (String::fromUTF8 ("Kurz = Anschläge werden mitgedrückt, lang = Anschläge bleiben stehen"));
-    glueRel.setTooltip (String::fromUTF8 ("Wie schnell der Kompressor wieder loslässt"));
-    glueScHp.setTooltip (String::fromUTF8 ("Bässe unterhalb dieser Frequenz lösen den Kompressor nicht aus – verhindert Pumpen durch die Kick"));
-    parDrive.setTooltip (String::fromUTF8 ("Wie hart der parallele Zweig komprimiert wird"));
-    parMix.setTooltip (String::fromUTF8 ("Wie viel vom stark komprimierten Zweig unter die Summe gemischt wird (New-York-Kompression)"));
-    smash.setTooltip (String::fromUTF8 ("Extremer Brickwall-Zweig mit Verzerrung – holt Raum und Ausklang brutal nach vorne"));
-    ceiling.setTooltip (String::fromUTF8 ("Höchster Ausgangspegel – der Limiter lässt nichts darüber"));
-    output.setTooltip (String::fromUTF8 ("Ausgangspegel"));
-    limiterOn.setTooltip (String::fromUTF8 ("Limiter an/aus"));
-
-    for (Component* c : std::initializer_list<Component*> { &tone, &sub, &tight, &punch, &glue, &parDrive, &parMix, &smash,
-                                                            &lowShelf, &highShelf, &lowFreq, &glueAtt, &glueRel, &glueScHp,
-                                                            &ceiling, &output, &glueRatio, &limiterOn, &meters })
+    tone.setTooltip (u8 ("Klangfarbe der Summe: links dunkler, rechts heller"));
+    sub.setTooltip (u8 ("Unterton eine Oktave tiefer – mehr Fundament"));
+    tight.setTooltip (u8 ("Strafft den Bass: nimmt Dröhnen und langes Ausklingen raus"));
+    clip.setTooltip (u8 ("Übersampelter Soft-Clipper: maximale Spitzenreduktion in dB (OFF = aus)"));
+    ceiling.setTooltip (u8 ("Höchster Ausgangspegel"));
+    for (Component* c : std::initializer_list<Component*> { &tone, &sub, &tight, &lowShelf, &highShelf, &lowFreq, &clip, &ceiling, &output, &limiterOn, &meters })
         addAndMakeVisible (*c);
 }
 
@@ -196,86 +270,87 @@ void DMContent::paint (Graphics& g)
     cache.draw (g, *this, [this] (Graphics& cg)
     {
         drawBackground (cg, getLocalBounds().toFloat());
-        drawHeader (cg, logo, getWidth(), getHeight());
+        drawHeader (cg, logo, getWidth(), getHeight(), proc.latencyMs());
         drawGlassCard (cg, lay::stemCard, "", "STEMS");
-        drawGlassCard (cg, lay::sumCard, "", "SUM");
-        drawSection (cg, lay::secTone,  "TONE");
-        drawSection (cg, lay::secLow,   "LOW-END");
-        drawSection (cg, lay::secPunch, "");
-        drawSection (cg, lay::secGlue,  "GLUE");
-        drawSection (cg, lay::secLimit, "LIMITER");
-        drawSection (cg, lay::secPar,   "PARALLEL");
-        drawSection (cg, lay::secSmash, "SMASH");
+        drawGlassCard (cg, lay::engCard, "", "DRUM ENGINE");
+        drawGlassCard (cg, lay::bottomCard, "", "TONE  /  LOW-END  /  OUTPUT");
+        drawSection (cg, lay::secModern, "STEM ENGINE");
+        drawSection (cg, lay::secTone, "TONE");
+        drawSection (cg, lay::secLow, "LOW-END");
+        drawSection (cg, lay::secPeak, "PEAK");
     });
+    g.setColour (th().dim.withAlpha (0.8f)); g.setFont (font (9.5f, false));
+    g.drawText ("KieseMusic Drummaster v0.2  |  Latenz " + String (proc.latencyMs()) + " ms (wird vom Host ausgeglichen)",
+                Rectangle<int> (18, getHeight() - 26, getWidth() - 300, 24), Justification::centredLeft);
+    g.setColour (th().dim); g.setFont (font (9.0f, false));
+    g.drawText (learnText, Rectangle<float> (lay::secModern.getX() + 14, lay::secModern.getY() + 62, 140, 14), Justification::centredLeft);
 }
 
 void DMContent::resized()
 {
-    // Top-Leiste
-    presetBox.setBounds (520, 22, 170, 26);
-    btnA.setBounds (704, 22, 34, 26);
-    btnB.setBounds (742, 22, 34, 26);
-    btnCopy.setBounds (780, 22, 58, 26);
-    autoGain.setBounds (852, 22, 112, 26);
+    presetBox.setBounds (560, 22, 180, 26);
+    btnA.setBounds (754, 22, 34, 26); btnB.setBounds (792, 22, 34, 26); btnCopy.setBounds (830, 22, 58, 26);
+    autoGain.setBounds (956, 22, 112, 26);
 
-    stems.setBounds (lay::stemCard.reduced (14, 0).withTrimmedTop (34).withTrimmedBottom (12).toNearestInt());
+    const float x0 = 30, x1 = 784, sw = (x1 - x0) / dm::kNumStems;
+    for (int s = 0; s < dm::kNumStems; ++s)
+        strips[(size_t) s]->setBounds (Rectangle<float> (x0 + s * sw, 108, sw, 178).toNearestInt());
+    {
+        auto r = lay::secModern.reduced (12).withTrimmedTop (20).toNearestInt();
+        auto top = r.removeFromTop (24);
+        learnBtn.setBounds (top.removeFromLeft (70)); top.removeFromLeft (4);
+        learnReset.setBounds (top.removeFromLeft (52));
+        top.removeFromLeft (14);
+        modeFast.setBounds (top.removeFromLeft (52)); top.removeFromLeft (4);
+        modeHq.setBounds (top.removeFromLeft (44));
+        r.removeFromTop (22);
+        modern.setBounds (r.withSizeKeepingCentre (150, r.getHeight() + 10).translated (0, -6));
+    }
 
-    auto in = [] (Rectangle<float> r) { return r.reduced (12).withTrimmedTop (22).toNearestInt(); };
+    screen.setBounds (30, 340, 232, 254);
+    const int kx = 276, kw = 136;
+    compress.setBounds (kx + 0 * kw, 338, kw, 128);
+    punch.setBounds    (kx + 1 * kw, 338, kw, 128);
+    glue.setBounds     (kx + 2 * kw, 338, kw, 128);
+    density.setBounds  (kx + 3 * kw, 338, kw, 128);
+    character.setBounds (kx + 10, 486, 4 * kw - 20, 26);
+    attack.setBounds  (836, 338, 112, 104); release.setBounds (950, 338, 112, 104);
+    drive.setBounds   (836, 448, 112, 104); mix.setBounds     (950, 448, 112, 104);
+    {
+        const int ty = 562, tw = 154;
+        int x = kx;
+        for (auto* t : { &tProtect, &cProtect, &antiPump, &adaptSC, &stereoLock }) { t->setBounds (x, ty, tw - 8, 26); x += tw + 2; }
+    }
 
-    // TONE
-    { auto r = in (lay::secTone);
-      tone.setBounds (r.removeFromLeft (104));
-      r.removeFromLeft (8);
-      lowShelf.setBounds (r.withHeight (30).translated (0, 20));
-      highShelf.setBounds (r.withHeight (30).translated (0, 72)); }
-
-    // LOW-END
-    { auto r = in (lay::secLow);
-      auto knobs = r.removeFromTop (106);
-      sub.setBounds (knobs.removeFromLeft (knobs.getWidth() / 2));
-      tight.setBounds (knobs);
-      r.removeFromTop (12);
-      lowFreq.setBounds (r.withHeight (30).reduced (8, 0)); }
-
-    // PUNCH + Meter
-    { auto r = lay::secPunch.reduced (14).toNearestInt();
-      meters.setBounds (r.removeFromBottom (82));
-      r.removeFromBottom (6);
-      punch.setBounds (r.withSizeKeepingCentre (jmin (r.getWidth(), r.getHeight()), r.getHeight())); }
-
-    // GLUE
-    { auto r = in (lay::secGlue);
-      glue.setBounds (r.removeFromTop (86).withSizeKeepingCentre (90, 86));
+    { auto r = lay::secTone.reduced (10).withTrimmedTop (16).toNearestInt();
+      tone.setBounds (r.removeFromLeft (88)); r.removeFromLeft (6);
+      lowShelf.setBounds (r.withHeight (30).translated (0, 6)); highShelf.setBounds (r.withHeight (30).translated (0, 46)); }
+    { auto r = lay::secLow.reduced (10).withTrimmedTop (16).toNearestInt();
+      sub.setBounds (r.removeFromLeft (80)); tight.setBounds (r.removeFromLeft (80)); r.removeFromLeft (6);
+      lowFreq.setBounds (r.withHeight (30).translated (0, 26)); }
+    { auto r = lay::secPeak.reduced (10).withTrimmedTop (16).toNearestInt();
+      limiterOn.setBounds (r.getRight() - 96, r.getY() - 20, 96, 20);
+      auto row1 = r.removeFromTop (34); clip.setBounds (row1.removeFromLeft (row1.getWidth() / 2 - 4)); row1.removeFromLeft (8); ceiling.setBounds (row1);
       r.removeFromTop (6);
-      glueRatio.setBounds (r.removeFromTop (22));
-      r.removeFromTop (6);
-      glueAtt.setBounds (r.removeFromTop (28)); r.removeFromTop (3);
-      glueRel.setBounds (r.removeFromTop (28)); r.removeFromTop (3);
-      glueScHp.setBounds (r.removeFromTop (28)); }
-
-    // LIMITER
-    { auto r = lay::secLimit.reduced (12).toNearestInt();
-      limiterOn.setBounds (r.getRight() - 46, r.getY() - 2, 46, 20);
-      r.removeFromTop (22);
-      auto row = r.removeFromTop (30);
-      ceiling.setBounds (row.removeFromLeft (row.getWidth() / 2 - 4));
-      row.removeFromLeft (8);
-      output.setBounds (row); }
-
-    // PARALLEL
-    { auto r = in (lay::secPar);
-      parDrive.setBounds (r.removeFromLeft (r.getWidth() / 2));
-      parMix.setBounds (r); }
-
-    // SMASH
-    { auto r = in (lay::secSmash);
-      smash.setBounds (r.withSizeKeepingCentre (jmin (r.getWidth(), r.getHeight()), r.getHeight())); }
+      output.setBounds (r.removeFromTop (34).removeFromLeft (r.getWidth() / 2 - 4)); }
+    meters.setBounds (lay::secMeter.toNearestInt());
 }
 
 void DMContent::tick()
 {
-    meters.setValues (proc.mGrGlue.exchange (0.0f), proc.mGrSmash.exchange (0.0f), proc.mGrLim.exchange (0.0f),
-                      proc.mAutoGain.load(), proc.mInPeak.exchange (0.0f), proc.mOutPeak.exchange (0.0f));
+    screen.setValues (proc.mGr.exchange (0.0f), proc.mDensity.exchange (0.0f),
+                      (int) std::lround (proc.apvts.getRawParameterValue (dmid::character)->load()));
+    meters.setValues (proc.mInPeak.exchange (0.0f), proc.mOutPeak.exchange (0.0f), proc.mPeakGr.exchange (0.0f), proc.mAutoGain.load());
+    for (int s = 0; s < dm::kNumStems; ++s)
+    {
+        if (proc.mHit[(size_t) s].exchange (0.0f) > 0.5f) leds[(size_t) s] = 1.0f;
+        else leds[(size_t) s] *= 0.82f;
+        strips[(size_t) s]->setLed (leds[(size_t) s]);
+    }
+    String lt = proc.learning.load() ? "LEARN " + String (roundToInt (proc.learnProgress.load() * 100)) + " %"
+                                     : (proc.learned.load() ? String ("gelernt") : String ("Standard-Spektren"));
+    if (lt != learnText) { learnText = lt; repaint (lay::secModern.toNearestInt()); }
+    learnBtn.setToggleState (proc.learning.load(), dontSendNotification);
     if (presetBox.getSelectedId() != proc.currentPreset + 1) presetBox.setSelectedId (proc.currentPreset + 1, dontSendNotification);
     if (btnA.getToggleState() != (proc.activeSlot() == 0)) refreshTopBar();
 }

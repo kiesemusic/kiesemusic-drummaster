@@ -1,41 +1,32 @@
 # KieseMusic Drummaster
 
-Drum-Bus-Plugin (VST3) von KieseMusic: eine Instanz auf der Drum-Summe, die die Summe flexibel bearbeitet und – ab Phase 2 – intern Kick, Snare, Toms, HiHat, Overheads und Room erkennt, damit jeder Stem einzeln bearbeitet werden kann.
+Drum-Bus-Plugin (VST3) von KieseMusic: eine Instanz auf der Stereo-Drum-Summe. Intern wird die Summe in 6 Stems getrennt (Kick, Snare, Toms, HiHat, Overheads, Room), die einzeln geregelt werden können, bevor alles gemeinsam durch die Adaptive Drum Dynamics Engine läuft.
 
-## Stand: Phase 1 – Summen-Kette
+## Stand: v0.2
 
-| Bereich | Regler |
+| Bereich | Inhalt |
 | --- | --- |
-| PUNCH | Ein Makro für Anschlag, Glue, Parallel und ab ca. 70 % SMASH. 0 % = neutral |
-| TONE | TONE (dunkel ↔ hell), Low Shelf 90 Hz, High Shelf 10 kHz |
-| LOW-END | SUB (Unterton eine Oktave tiefer), TIGHT (strafft den Bass), FREQ |
-| GLUE | Amount, Ratio 2/4/10, Attack, Release, Sidechain-Hochpass |
-| PARALLEL | Drive, Mix (New-York-Kompression) |
-| SMASH | Extremer Brickwall-Zweig mit Verzerrung, 2x Oversampling |
-| LIMITER | An/Aus, Ceiling, Output |
-| Top-Leiste | Presets (Neutral, Rock, Metal, Pop), A/B-Vergleich, Auto-Gain |
+| STEM ENGINE (FAST) | STFT-Trennung in 6 Stems, Masken summieren sich exakt zu 1 (Null-Test −143 dB). LEARN lernt Kick/Snare/HiHat-Spektren des Songs. Hit-LEDs, Pegel, Solo, Mute |
+| MODERN | Layert die KieseMusic-Samples (13 Velocity-Layer) auf Kick und Snare: Velocity-Erkennung, Phasenausrichtung per Kreuzkorrelation inkl. Polarität, lautheitsgleiche Überblendung |
+| DRUM ENGINE | COMPRESS, PUNCH, GLUE, DENSITY, ATTACK/RELEASE (AUTO), CHARACTER (Clean/VCA/FET/Tube/Tape/Crush), DRIVE, MIX; Transient Protect, Cymbal Protect (über die Stems), Anti-Pumping, Adaptive SC, Stereo Lock |
+| TONE / LOW-END | Tone, Low/High Shelf, SUB, TIGHT, FREQ |
+| PEAK | übersampelter Soft-Clipper, Lookahead-Limiter, Output, Auto-Gain |
 
-Grundsatz: Stehen alle Regler auf neutral, ist der Ausgang bitgenau der Eingang (nur um 103 Samples bei 48 kHz verzögert; die Latenz wird dem Host gemeldet).
-
-## Bauen
-
-GitHub Actions baut bei jedem Push automatisch die Windows-VST3 (`.github/workflows/build.yml`). Download: Actions → letzter Lauf → Artifacts.
-
-Lokal: `cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release`
+Latenz ca. 140 ms (Stem-Trennung mit Lookahead) – wird vom Host automatisch ausgeglichen.
 
 ## Tests
 
 ```
 g++ -O2 -std=c++17 tests/dsp_test.cpp -o dsp_test && ./dsp_test [drums.f32 ...]
+g++ -O2 -std=c++17 tests/stem_test.cpp -o stem_test && ./stem_test kick.f32 snare.f32
+g++ -O2 -std=c++17 tests/modern_test.cpp -o modern_test && ./modern_test
 ```
-
-Prüft das Oversampling, den Null-Test, alle Presets und Extremwerte (keine NaNs, Ceiling wird eingehalten). Eigene Drum-Summen als rohe Float32-Stereo-Datei (48 kHz) übergeben: `ffmpeg -i drums.wav -f f32le -ac 2 -ar 48000 drums.f32`.
 
 ## Plan
 
 1. Grundgerüst + Summen-Kette ✔
-2. FAST-Trennung (DSP), Learn-Button, Hit-LEDs, Solo/Mute, Level
+2. FAST-Trennung, LEARN, Hit-LEDs, Solo/Mute, Level ✔
 3. Kanalzüge pro Stem (Gate, Transient, EQ, Kompressor, Pan/Width, Bleed)
-4. Sample-Enhance (Kick, Snare)
+4. Sample-Enhance / MODERN ✔ (Kick, Snare)
 5. GUI-Feinschliff
 6. HQ-Modus (KI-Trennung)

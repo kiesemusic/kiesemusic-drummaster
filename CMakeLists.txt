@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KMDrummaster VERSION 0.1.0)
+project(KMDrummaster VERSION 0.2.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,11 +35,11 @@ target_sources(KMDrummaster PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Assets/logo.png")
-    juce_add_binary_data(KMDrummasterData SOURCES Assets/logo.png)
-    target_link_libraries(KMDrummaster PRIVATE KMDrummasterData)
-    target_compile_definitions(KMDrummaster PRIVATE KM_HAS_LOGO=1)
-endif()
+# Logo + MODERN-Samples (13 Anschlagsstärken je Kick/Snare, FLAC) werden ins Plugin eingebettet
+file(GLOB KM_SAMPLE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/Assets/samples/*.flac")
+juce_add_binary_data(KMDrummasterData SOURCES Assets/logo.png ${KM_SAMPLE_FILES})
+target_link_libraries(KMDrummaster PRIVATE KMDrummasterData)
+target_compile_definitions(KMDrummaster PRIVATE KM_HAS_LOGO=1 KM_HAS_SAMPLES=1)
 
 target_compile_definitions(KMDrummaster PUBLIC
     JUCE_WEB_BROWSER=0

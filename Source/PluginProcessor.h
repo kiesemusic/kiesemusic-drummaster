@@ -5,11 +5,19 @@
 
 namespace dmid
 {
-    inline const juce::String punch = "punch", tone = "tone", lowShelf = "lowShelf", highShelf = "highShelf",
+    // Drum Engine
+    inline const juce::String compress = "compress", punch = "punch", glue = "glue", density = "density",
+        attack = "attack", release = "release", character = "character", drive = "drive", mix = "mix",
+        tProtect = "tProtect", cProtect = "cProtect", antiPump = "antiPump", adaptSC = "adaptSC", stereoLock = "stereoLock";
+    // Stems
+    inline const juce::String modern = "modern";
+    inline juce::String stemLevel (int s) { return "stemLvl" + juce::String (s); }
+    inline juce::String stemMute (int s)  { return "stemMute" + juce::String (s); }
+    inline juce::String stemSolo (int s)  { return "stemSolo" + juce::String (s); }
+    // Tone / Low-End / Peak
+    inline const juce::String tone = "tone", lowShelf = "lowShelf", highShelf = "highShelf",
         sub = "sub", tight = "tight", lowFreq = "lowFreq",
-        glue = "glue", glueAtt = "glueAtt", glueRel = "glueRel", glueRatio = "glueRatio", glueScHp = "glueScHp",
-        parDrive = "parDrive", parMix = "parMix", smash = "smash",
-        ceiling = "ceiling", output = "output", autoGain = "autoGain", limiter = "limiter";
+        clip = "clip", ceiling = "ceiling", output = "output", limiter = "limiter", autoGain = "autoGain";
 }
 
 class KMDrummasterProcessor : public juce::AudioProcessor
@@ -49,24 +57,37 @@ public:
     void applyPreset (int index);
     int  currentPreset = 0;
 
-    // A/B-Vergleich
+    // A/B
     int  activeSlot() const { return slot; }
     void switchSlot (int newSlot);
     void copyToOtherSlot();
 
-    // Meter (vom Audio-Thread geschrieben, von der Oberfläche gelesen)
-    std::atomic<float> mInPeak { 0.0f }, mOutPeak { 0.0f }, mGrGlue { 0.0f }, mGrSmash { 0.0f }, mGrLim { 0.0f }, mAutoGain { 0.0f };
+    // LEARN
+    void requestLearn() { learnRequest = true; }
+    void requestLearnReset() { learnResetRequest = true; }
+    std::atomic<float> learnProgress { 1.0f };
+    std::atomic<bool>  learning { false }, learned { false };
+
+    // Meter (Audio-Thread schreibt, Oberfläche liest)
+    std::atomic<float> mInPeak { 0 }, mOutPeak { 0 }, mGr { 0 }, mDensity { 0 }, mPeakGr { 0 }, mAutoGain { 0 };
+    std::array<std::atomic<float>, dm::kNumStems> mHit {};
+    std::atomic<int> mVelKick { 0 }, mVelSnare { 0 };
+    int latencyMs() const { return latencyMsValue; }
 
 private:
-    dm::BusParams readParams() const;
+    dm::ChainParams readParams() const;
+    void loadSampleBanks();
 
-    dm::DrumBus bus;
+    dm::DrumChain chain;
     std::array<juce::ValueTree, 2> slots;
     int slot = 0;
+    int latencyMsValue = 0;
 
-    std::atomic<float>* p[19] {};
-    enum Idx { iPunch, iTone, iLowS, iHighS, iSub, iTight, iLowF, iGlue, iGlueAtt, iGlueRel, iGlueRatio, iGlueScHp,
-               iParDrive, iParMix, iSmash, iCeiling, iOutput, iAutoGain, iLimiter };
+    std::atomic<bool> learnRequest { false }, learnResetRequest { false };
+    juce::SpinLock templLock;
+    std::vector<float> templShared;            // gelernte Spektren (für den Zustand)
+    std::vector<float> templPending; bool templPendingSet = false;
+    bool wasLearning = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KMDrummasterProcessor)
 };
